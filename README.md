@@ -106,3 +106,7 @@ node test/test-update.js # cập nhật phần mềm
 node test/test-lan.js    # dùng chung trong mạng nội bộ
 node test/test-online.js # Cloudflare Tunnel, proxy, khôi phục dữ liệu
 ```
+
+## Công cụ tự động hóa Workflow (kiểu n8n)
+
+Thư mục `workflow/` chứa một trình soạn thảo workflow kéo-thả độc lập (webhook, lịch chạy, HTTP Request, Code, IF/Switch/Merge...). Chạy bằng `npm run workflow` rồi mở http://127.0.0.1:5678. Xem chi tiết trong [workflow/README.md](workflow/README.md).

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workflow - Tự động hóa</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ff6d5a'/><circle cx='9' cy='16' r='4' fill='white'/><circle cx='23' cy='9' r='4' fill='white'/><circle cx='23' cy='23' r='4' fill='white'/><path d='M12 15 L20 10 M12 17 L20 22' stroke='white' stroke-width='2'/></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><span class="logo">⚙</span> Workflow</div>
+    <button id="btnNew" class="btn primary block">+ Workflow mới</button>
+    <button id="btnImport" class="btn block">⇪ Nhập từ file JSON</button>
+    <input type="file" id="fileImport" accept=".json,application/json" hidden>
+    <div class="side-title">Workflow của bạn</div>
+    <ul id="wfList"></ul>
+    <div class="side-foot">Chạy cục bộ · không cần cài thêm thư viện</div>
+  </aside>
+
+  <main id="main">
+    <header id="toolbar">
+      <input id="wfName" spellcheck="false" title="Đổi tên workflow">
+      <span id="dirtyMark" title="Có thay đổi chưa lưu" hidden>●</span>
+      <div class="tabs">
+        <button class="tab active" data-view="editor">Trình soạn thảo</button>
+        <button class="tab" data-view="executions">Lịch sử chạy</button>
+      </div>
+      <div class="spacer"></div>
+      <label class="switch" title="Bật để Webhook / Lịch chạy tự động kích hoạt workflow">
+        <input type="checkbox" id="wfActive"><span class="slider"></span><span id="activeLabel">Đang tắt</span>
+      </label>
+      <button id="btnSave" class="btn" title="Ctrl+S">Lưu</button>
+      <div class="menu-wrap">
+        <button id="btnMore" class="btn icon" title="Thêm">⋯</button>
+        <div id="moreMenu" class="menu" hidden>
+          <button data-act="export">⇩ Xuất ra file JSON</button>
+          <button data-act="duplicate">⧉ Nhân bản workflow</button>
+          <button data-act="delete" class="danger">🗑 Xóa workflow</button>
+        </div>
+      </div>
+    </header>
+
+    <section id="editorView">
+      <div id="canvas">
+        <div id="world">
+          <svg id="wires"></svg>
+          <div id="nodes"></div>
+        </div>
+        <div id="emptyHint" hidden>Bấm <b>+</b> để thêm node đầu tiên</div>
+      </div>
+
+      <div id="execBanner" hidden></div>
+
+      <div id="canvasTools">
+        <button id="btnAdd" class="fab" title="Thêm node (Tab)">+</button>
+      </div>
+      <div id="zoomTools">
+        <button data-zoom="fit" title="Vừa màn hình (1)">⤢</button>
+        <button data-zoom="in" title="Phóng to">+</button>
+        <button data-zoom="out" title="Thu nhỏ">−</button>
+      </div>
+      <div id="runBar">
+        <button id="btnRun" class="btn run" title="Ctrl+Enter">▶ Chạy workflow</button>
+      </div>
+      <div id="logPanel" hidden>
+        <div class="log-head"><b>Nhật ký (console.log)</b><button class="x" data-close="logPanel">×</button></div>
+        <div id="logBody"></div>
+      </div>
+
+      <div id="palette" hidden>
+        <div class="pal-head">
+          <b>Thêm node</b><button class="x" data-close="palette">×</button>
+        </div>
+        <input id="palSearch" placeholder="Tìm node..." autocomplete="off">
+        <div id="palList"></div>
+      </div>
+    </section>
+
+    <section id="executionsView" hidden>
+      <div class="exec-tools">
+        <label><input type="checkbox" id="execOnlyCurrent" checked> Chỉ workflow đang mở</label>
+        <div class="spacer"></div>
+        <button id="btnExecRefresh" class="btn">⟳ Làm mới</button>
+        <button id="btnExecClear" class="btn danger-outline">Xóa lịch sử</button>
+      </div>
+      <table class="grid">
+        <thead><tr><th>#</th><th>Workflow</th><th>Kích hoạt bởi</th><th>Trạng thái</th><th>Bắt đầu</th><th>Thời gian chạy</th><th>Lỗi</th></tr></thead>
+        <tbody id="execRows"></tbody>
+      </table>
+    </section>
+  </main>
+</div>
+
+<!-- Cửa sổ cấu hình node -->
+<div id="ndv" class="overlay" hidden>
+  <div class="ndv-box">
+    <div class="ndv-head">
+      <span id="ndvIcon" class="node-icon"></span>
+      <div class="ndv-title">
+        <input id="ndvName" spellcheck="false">
+        <small id="ndvType"></small>
+      </div>
+      <div class="spacer"></div>
+      <label class="chk"><input type="checkbox" id="ndvContinue"> Tiếp tục khi lỗi</label>
+      <label class="chk"><input type="checkbox" id="ndvDisabled"> Tắt node</label>
+      <button id="ndvRun" class="btn run sm">▶ Chạy thử</button>
+      <button id="ndvDelete" class="btn danger-outline sm" title="Xóa node">🗑</button>
+      <button class="x big" data-close="ndv">×</button>
+    </div>
+    <div class="ndv-body">
+      <div class="ndv-col data"><div class="col-title">ĐẦU VÀO</div><div id="ndvInput"></div></div>
+      <div class="ndv-col params">
+        <div class="col-title">THAM SỐ</div>
+        <p id="ndvDesc" class="desc"></p>
+        <div id="ndvParams"></div>
+        <div class="expr-help">
+          Ô có biểu tượng <code>{{ }}</code> dùng được biểu thức, ví dụ <code>{{ $json.ten }}</code>,
+          <code>{{ $node["Tên node"].json.id }}</code>, <code>{{ $now.toISOString() }}</code>.
+          Nhấn vào tên cột ở bảng Đầu vào để chép biểu thức.
+        </div>
+      </div>
+      <div class="ndv-col data"><div class="col-title">ĐẦU RA</div><div id="ndvOutput"></div></div>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

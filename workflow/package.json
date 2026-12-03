@@ -1,0 +1,14 @@
+{
+  "name": "workflow-tu-dong-hoa",
+  "version": "1.0.0",
+  "description": "Môi trường tự động hóa workflow kiểu n8n: kéo thả node, webhook, lịch chạy, lịch sử chạy",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

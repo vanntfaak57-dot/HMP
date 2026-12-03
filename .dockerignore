@@ -7,3 +7,4 @@ tools
 deploy/data
 .git
 *.zip
+workflow

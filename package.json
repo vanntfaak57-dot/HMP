@@ -8,7 +8,9 @@
     "test": "node --no-warnings test/test.js",
     "build:app": "node tools/build-app.js",
     "test:app": "APP_BIN=build/dist/KhoETC-Linux-x64/KhoETC node test/test.js",
-    "build:update": "node tools/build-app.js update"
+    "build:update": "node tools/build-app.js update",
+    "workflow": "node workflow/server.js",
+    "test:workflow": "node workflow/test/test.js"
   },
   "engines": {
     "node": ">=22.13"
