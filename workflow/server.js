@@ -11,6 +11,9 @@ const { runWorkflow } = require('./src/engine');
 const { publicNodeTypes, BY_TYPE } = require('./src/nodes');
 const { Scheduler, parseCron } = require('./src/scheduler');
 const { seedExamples } = require('./src/examples');
+const { CredentialStore, publicTypes: credentialTypes } = require('./src/credentials');
+const { OdooClient } = require('./src/odoo');
+const { convertN8n } = require('./src/n8n-import');
 
 const PORT = Number(process.env.PORT) || 5678;
 const HOST = process.env.HOST || '127.0.0.1';
@@ -19,9 +22,11 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const AUTH_USER = process.env.WF_USER || '';
 const AUTH_PASS = process.env.WF_PASSWORD || '';
 const MAX_BODY = 10 * 1024 * 1024;
+const PUBLIC_URL = (process.env.WF_PUBLIC_URL || `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`).replace(/\/+$/, '');
 
 const store = new Store(DATA_DIR);
-if (store.isNew) seedExamples(store);
+seedExamples(store);
+const credentials = new CredentialStore(DATA_DIR);
 const running = new Map(); // id lần chạy -> bản ghi đang chạy
 
 // ---------- chạy workflow ----------
@@ -30,11 +35,32 @@ async function execute(wf, opt) {
   const placeholder = { id, workflowId: wf.id, workflowName: wf.name, mode: opt.mode, status: 'running', startedAt: new Date().toISOString(), nodes: {}, logs: [] };
   running.set(id, placeholder);
   store.saveExecution(placeholder);
-  const exec = await runWorkflow(wf, { ...opt, executionId: id });
+  const exec = await runWorkflow(wf, { ...opt, executionId: id, credentials });
   running.delete(id);
   store.saveExecution(exec);
-  if (exec.status === 'error') console.warn(`[chạy #${id}] ${wf.name}: ${exec.error}`);
+  if (exec.status === 'error') {
+    console.warn(`[chạy #${id}] ${wf.name}: ${exec.error}`);
+    runErrorWorkflow(wf, exec);
+  }
   return exec;
+}
+
+// Workflow tự động (webhook / lịch) bị lỗi → chạy "workflow báo lỗi" đã chọn trong cài đặt
+function runErrorWorkflow(wf, exec) {
+  if (exec.mode === 'manual' || exec.mode === 'error') return;
+  const target = wf.settings?.errorWorkflow && store.getWorkflow(wf.settings.errorWorkflow);
+  if (!target || target.id === wf.id) return;
+  const node = target.nodes.find((n) => n.type === 'trigger.error' && !n.disabled);
+  if (!node) return console.warn(`[báo lỗi] Workflow "${target.name}" không có node "Khi workflow bị lỗi"`);
+  const item = { json: {
+    workflow: { id: wf.id, name: wf.name },
+    execution: {
+      id: exec.id, mode: exec.mode, startedAt: exec.startedAt, url: `${PUBLIC_URL}/#execution=${exec.id}`,
+      lastNodeExecuted: exec.errorNodeName || null,
+      error: { message: exec.error, node: exec.errorNodeName ? { name: exec.errorNodeName } : undefined },
+    },
+  } };
+  execute(target, { mode: 'error', startNodeId: node.id, triggerItems: [item] }).catch((e) => console.error(e));
 }
 
 const scheduler = new Scheduler((wfId, nodeId) => {
@@ -164,6 +190,40 @@ async function handleApi(req, res, url) {
 
   if (parts[0] === 'node-types' && m === 'GET') return send(res, 200, publicNodeTypes());
   if (parts[0] === 'info' && m === 'GET') return send(res, 200, { webhookBase: `${url.protocol}//${req.headers.host}/webhook/`, version: require('./package.json').version });
+
+  // ----- thông tin đăng nhập -----
+  if (parts[0] === 'credential-types' && m === 'GET') return send(res, 200, credentialTypes());
+  if (parts[0] === 'credentials') {
+    const id = parts[1];
+    if (!id && m === 'GET') return send(res, 200, credentials.list());
+    if (!id && m === 'POST') return send(res, 200, credentials.save({ ...body, id: undefined }));
+    if (id && !parts[2] && m === 'PUT') return send(res, 200, credentials.save({ ...body, id }));
+    if (id && !parts[2] && m === 'DELETE') {
+      const usedBy = store.workflows.filter((w) => w.nodes.some((n) => Object.values(n.params || {}).includes(id))).map((w) => w.name);
+      if (usedBy.length && url.searchParams.get('force') !== '1') return send(res, 409, { error: `Đang được dùng trong: ${usedBy.join(', ')}`, usedBy });
+      return credentials.delete(id) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'Không tìm thấy' });
+    }
+    if (parts[2] === 'test' && m === 'POST') {
+      // Kiểm tra với dữ liệu đang nhập trên biểu mẫu (trường bí mật để trống = dùng giá trị đã lưu)
+      const saved = id && id !== 'new' ? credentials.get(id) : null;
+      const cred = { ...(saved || {}), type: body?.type || saved?.type };
+      for (const [k, v] of Object.entries(body?.fields || {})) if (typeof v === 'string' && v !== '') cred[k] = v;
+      if (cred.type !== 'odoo') return send(res, 200, { ok: true, message: 'Loại này không cần kiểm tra kết nối' });
+      try {
+        const client = new OdooClient(cred);
+        const ver = await client.version();
+        const uidv = await client.uid(true);
+        return send(res, 200, { ok: true, message: `Kết nối thành công: Odoo ${ver?.server_version || ''}, người dùng #${uidv}` });
+      } catch (e) {
+        return send(res, 200, { ok: false, message: e.message });
+      }
+    }
+  }
+
+  // ----- nhập workflow từ n8n -----
+  if (parts[0] === 'import' && parts[1] === 'n8n' && m === 'POST') {
+    try { return send(res, 200, convertN8n(body)); } catch (e) { return send(res, 400, { error: e.message }); }
+  }
 
   if (parts[0] === 'workflows') {
     const id = parts[1];

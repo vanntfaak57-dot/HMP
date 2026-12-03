@@ -1,0 +1,23 @@
+{
+  "name": "Đơn hàng từ n8n",
+  "nodes": [
+    { "parameters": { "httpMethod": "POST", "path": "don-moi", "responseMode": "responseNode", "options": {} }, "name": "Webhook", "type": "n8n-nodes-base.webhook", "typeVersion": 2, "position": [0, 300] },
+    { "parameters": { "rule": { "interval": [{ "field": "days", "triggerAtHour": 8, "triggerAtMinute": 30 }] } }, "name": "Mỗi ngày", "type": "n8n-nodes-base.scheduleTrigger", "typeVersion": 1.2, "position": [0, 100] },
+    { "parameters": { "method": "POST", "url": "=https://api.example.com/{{ $json.id }}", "sendHeaders": true, "headerParameters": { "parameters": [{ "name": "X-Tenant", "value": "abc" }] }, "sendBody": true, "specifyBody": "json", "jsonBody": "={\"nam\": \"{{ $now.toFormat('yyyy') }}\"}", "options": {} }, "name": "Gọi API", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [220, 300] },
+    { "parameters": { "rules": { "values": [
+        { "conditions": { "conditions": [{ "leftValue": "={{ $json.loai }}", "rightValue": "A", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" } },
+        { "conditions": { "conditions": [{ "leftValue": "={{ $json.loai }}", "rightValue": "B", "operator": { "type": "string", "operation": "equals" } }], "combinator": "and" } }
+      ] }, "options": { "fallbackOutput": "extra" } }, "name": "Phân loại", "type": "n8n-nodes-base.switch", "typeVersion": 3.2, "position": [440, 300] },
+    { "parameters": { "jsCode": "return $input.all();" }, "name": "Code", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [660, 200], "retryOnFail": true, "maxTries": 4 },
+    { "parameters": { "resource": "contact", "operation": "getAll", "filterRequest": { "filter": [{ "fieldName": "name", "operator": "like", "value": "={{ $json.ten }}" }] }, "options": {} }, "name": "Odoo", "type": "n8n-nodes-base.odoo", "typeVersion": 1, "position": [660, 320], "credentials": { "odooApi": { "id": "1", "name": "Odoo account" } } },
+    { "parameters": { "chatId": "123", "text": "hi" }, "name": "Telegram", "type": "n8n-nodes-base.telegram", "typeVersion": 1.2, "position": [660, 440] },
+    { "parameters": { "content": "ghi chú" }, "name": "Ghi chú", "type": "n8n-nodes-base.stickyNote", "typeVersion": 1, "position": [0, 0] },
+    { "parameters": { "respondWith": "json", "responseBody": "={ \"ok\": true }", "options": { "responseCode": 201 } }, "name": "Trả lời", "type": "n8n-nodes-base.respondToWebhook", "typeVersion": 1.1, "position": [880, 200] }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Gọi API", "type": "main", "index": 0 }]] },
+    "Gọi API": { "main": [[{ "node": "Phân loại", "type": "main", "index": 0 }]] },
+    "Phân loại": { "main": [[{ "node": "Code", "type": "main", "index": 0 }], [{ "node": "Odoo", "type": "main", "index": 0 }], [{ "node": "Telegram", "type": "main", "index": 0 }]] },
+    "Code": { "main": [[{ "node": "Trả lời", "type": "main", "index": 0 }]] }
+  }
+}

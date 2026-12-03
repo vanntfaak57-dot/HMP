@@ -1,6 +1,9 @@
+const fs = require('fs');
+const path = require('path');
 // Các workflow mẫu tạo sẵn ở lần chạy đầu tiên
 const EXAMPLES = [
   {
+    key: 'ex1',
     name: 'Ví dụ 1: Phân loại đơn hàng',
     nodes: [
       { id: 'start', type: 'trigger.manual', name: 'Bắt đầu', position: { x: 80, y: 240 }, params: {} },
@@ -28,6 +31,7 @@ const EXAMPLES = [
     ],
   },
   {
+    key: 'ex2',
     name: 'Ví dụ 2: Webhook chào hỏi',
     nodes: [
       { id: 'hook', type: 'trigger.webhook', name: 'Webhook', position: { x: 120, y: 240 }, params: {
@@ -42,6 +46,7 @@ const EXAMPLES = [
     ],
   },
   {
+    key: 'ex3',
     name: 'Ví dụ 3: Gọi API lấy danh sách người dùng',
     nodes: [
       { id: 'start', type: 'trigger.manual', name: 'Bắt đầu', position: { x: 100, y: 240 }, params: {} },
@@ -63,8 +68,74 @@ const EXAMPLES = [
   },
 ];
 
+const ERROR_EXAMPLE = {
+  key: 'error-notify',
+  name: 'Báo lỗi khi workflow hỏng',
+  nodes: [
+    { id: 'err', type: 'trigger.error', name: 'Khi workflow bị lỗi', position: { x: 100, y: 240 }, params: {} },
+    { id: 'msg', type: 'set', name: 'Soạn tin báo lỗi', position: { x: 360, y: 240 }, params: {
+      fields: [{ name: 'tinNhan', value: '⚠ Workflow "{{ $json.workflow.name }}" lỗi ở node "{{ $json.execution.lastNodeExecuted }}": {{ $json.execution.error.message }} (lần chạy #{{ $json.execution.id }})', type: 'string' }],
+      keepOnlySet: false } },
+    { id: 'log', type: 'code', name: 'Ghi nhật ký', position: { x: 620, y: 140 }, params: { mode: 'all', code: 'for (const it of items) console.log(it.json.tinNhan);\nreturn items;', timeout: 30 } },
+    { id: 'tg', type: 'http.request', name: 'Gửi Telegram (điền TOKEN, CHAT_ID rồi bật)', position: { x: 620, y: 340 }, disabled: true, retryOnFail: true, maxTries: 3, waitBetweenTries: 2000, params: {
+      method: 'POST', url: 'https://api.telegram.org/bot<TOKEN>/sendMessage', query: [], headers: [], bodyType: 'json',
+      body: '{\n  "chat_id": "<CHAT_ID>",\n  "text": {{ JSON.stringify($json.tinNhan) }}\n}', responseFormat: 'auto', splitArray: true } },
+  ],
+  connections: [
+    { from: 'err', fromOutput: 0, to: 'msg', toInput: 0 },
+    { from: 'msg', fromOutput: 0, to: 'log', toInput: 0 },
+    { from: 'msg', fromOutput: 0, to: 'tg', toInput: 0 },
+  ],
+};
+
+const ODOO_EXAMPLE = {
+  key: 'odoo-order',
+  name: 'Lên đơn Odoo từ webhook',
+  nodes: [
+    { id: 'hook', type: 'trigger.webhook', name: 'Nhận đơn hàng', position: { x: 100, y: 240 }, params: {
+      method: 'POST', path: 'odoo/don-hang', responseMode: 'lastNode',
+      testData: JSON.stringify({
+        maDonWeb: 'WEB-1001', ghiChu: 'Giao giờ hành chính',
+        khach: { ten: 'Nguyễn Văn An', sdt: '0901234567', email: 'an@example.com', diaChi: '12 Lê Lợi, Q.1, TP.HCM' },
+        sanPham: [{ ma: 'SP001', soLuong: 2, donGia: 150000 }, { ma: 'SP002', soLuong: 1, donGia: 320000, chietKhau: 5 }],
+      }, null, 2) } },
+    { id: 'body', type: 'code', name: 'Lấy nội dung đơn', position: { x: 360, y: 240 }, params: {
+      mode: 'all', code: '// Webhook đặt dữ liệu gửi lên trong trường body\nreturn items.map((it) => it.json.body);', timeout: 30 } },
+    { id: 'odoo', type: 'odoo', name: 'Tạo đơn Odoo', position: { x: 620, y: 240 }, retryOnFail: true, maxTries: 3, waitBetweenTries: 2000, params: {
+      credential: '', operation: 'createSaleOrder' } },
+    { id: 'out', type: 'set', name: 'Kết quả trả về', position: { x: 880, y: 240 }, params: {
+      fields: [
+        { name: 'ok', value: 'true', type: 'boolean' },
+        { name: 'soDon', value: '{{ $json.name }}', type: 'string' },
+        { name: 'idOdoo', value: '{{ $json.id }}', type: 'number' },
+        { name: 'tongTien', value: '{{ $json.amount_total }}', type: 'number' },
+        { name: 'trangThai', value: '{{ $json.state }}', type: 'string' },
+        { name: 'donTrung', value: '{{ $json.duplicate }}', type: 'boolean' },
+      ], keepOnlySet: true } },
+  ],
+  connections: [
+    { from: 'hook', fromOutput: 0, to: 'body', toInput: 0 },
+    { from: 'body', fromOutput: 0, to: 'odoo', toInput: 0 },
+    { from: 'odoo', fromOutput: 0, to: 'out', toInput: 0 },
+  ],
+};
+
+// Tạo các ví dụ chưa từng tạo (ghi nhớ trong meta.json để không tạo lại khi người dùng đã xóa)
 function seedExamples(store) {
-  for (const ex of EXAMPLES) store.saveWorkflow({ ...ex, active: false });
+  const metaFile = path.join(store.dir, 'meta.json');
+  let meta = null;
+  try { meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')); } catch { meta = null; }
+  if (!meta) meta = { seeded: store.isNew ? [] : ['ex1', 'ex2', 'ex3'] };
+  const done = new Set(meta.seeded);
+  for (const ex of EXAMPLES) if (!done.has(ex.key)) { store.saveWorkflow({ ...ex, active: false }); done.add(ex.key); }
+  let errId = null;
+  if (!done.has(ERROR_EXAMPLE.key)) { errId = store.saveWorkflow({ ...ERROR_EXAMPLE, active: false }).id; done.add(ERROR_EXAMPLE.key); }
+  if (!done.has(ODOO_EXAMPLE.key)) {
+    store.saveWorkflow({ ...ODOO_EXAMPLE, active: false, settings: errId ? { errorWorkflow: errId } : {} });
+    done.add(ODOO_EXAMPLE.key);
+  }
+  meta.seeded = [...done];
+  fs.writeFileSync(metaFile, JSON.stringify(meta));
 }
 
-module.exports = { seedExamples, EXAMPLES };
+module.exports = { seedExamples, EXAMPLES, ODOO_EXAMPLE, ERROR_EXAMPLE };

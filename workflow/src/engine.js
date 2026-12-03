@@ -1,7 +1,7 @@
 // Bộ máy chạy workflow
 // workflow = { id, name, nodes: [{ id, type, name, params, disabled, continueOnFail }],
 //              connections: [{ from, fromOutput, to, toInput }] }
-const { BY_TYPE } = require('./nodes');
+const { BY_TYPE, nodeRef } = require('./nodes');
 const { resolve } = require('./expression');
 
 const MAX_STEPS = 5000;
@@ -100,7 +100,9 @@ async function runWorkflow(wf, opt = {}) {
               if (pdef.get(name)?.noExpression) return raw;
               const it = items[i] || { json: {} };
               return resolve(raw, {
-                $json: it.json, $item: it, $index: i, $input: items, $items: items.map((x) => x.json),
+                $json: it.json, $item: it, $index: i, $items: items.map((x) => x.json),
+                $input: { all: () => items, first: () => items[0], last: () => items[items.length - 1], item: it },
+                $: nodeRef(nodeData, i),
                 $node: nodeData, $now: new Date(), $today: new Date(new Date().setHours(0, 0, 0, 0)),
                 $workflow: workflowInfo, $execution: executionInfo,
               });
@@ -108,8 +110,26 @@ async function runWorkflow(wf, opt = {}) {
             log: (...a) => exec.logs.push({ node: node.name, ts: new Date().toISOString(),
               text: a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ') }),
             respond,
+            credential(name) {
+              const p = pdef.get(name);
+              const id = rawParam(name);
+              if (!id) throw new Error(`Chưa chọn "${p?.label || name}"`);
+              const cred = opt.credentials?.get(id);
+              if (!cred) throw new Error(`Thông tin đăng nhập ở "${p?.label || name}" không còn tồn tại, hãy chọn lại`);
+              if (p?.credType && !p.credType.includes(cred.type)) throw new Error(`"${cred.name}" không đúng loại thông tin đăng nhập`);
+              return cred;
+            },
           };
-          outputs = await def.execute(ctx);
+          // Thử lại khi lỗi (cài đặt của node)
+          const tries = node.retryOnFail ? Math.min(Math.max(Number(node.maxTries) || 3, 2), 10) : 1;
+          const waitMs = Math.min(Math.max(Number(node.waitBetweenTries ?? 1000) || 0, 0), 5 * 60 * 1000);
+          for (let attempt = 1; ; attempt++) {
+            try { outputs = await def.execute(ctx); break; } catch (err) {
+              if (attempt >= tries) throw err;
+              ctx.log(`Lỗi lần ${attempt}/${tries}: ${err.message} → thử lại sau ${waitMs} ms`);
+              await new Promise((r) => setTimeout(r, waitMs));
+            }
+          }
           if (!Array.isArray(outputs)) throw new Error('Node trả về dữ liệu không hợp lệ');
           outputs = outputs.map((o) => (o || []).map((x) => ({ json: x?.json ?? {} })));
         }
@@ -146,7 +166,7 @@ async function runWorkflow(wf, opt = {}) {
   } catch (e) {
     exec.status = 'error';
     exec.error = e.message;
-    if (e.nodeId) exec.errorNodeId = e.nodeId;
+    if (e.nodeId) { exec.errorNodeId = e.nodeId; exec.errorNodeName = nodes.get(e.nodeId)?.name; }
   }
   exec.finishedAt = new Date().toISOString();
   exec.durationMs = Date.parse(exec.finishedAt) - Date.parse(exec.startedAt);

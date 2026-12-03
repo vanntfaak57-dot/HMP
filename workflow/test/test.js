@@ -41,7 +41,7 @@ const run = (wf) => ok('/api/workflows/new/run', { method: 'POST', body: { workf
 
     // ---- workflow mẫu ----
     const list = await ok('/api/workflows');
-    assert.equal(list.length, 3);
+    assert.equal(list.length, 5);
     const ex1 = await ok(`/api/workflows/${list[0].id}/run`, { method: 'POST', body: {} });
     assert.equal(ex1.status, 'success', ex1.error);
     assert.deepEqual(ex1.lastOutput.map((x) => x.maDon), ['DH003', 'DH001', 'DH002', 'DH004']);

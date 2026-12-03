@@ -26,6 +26,7 @@ const toItem = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? { json:
 function toItems(v) {
   if (v == null) return [];
   if (Array.isArray(v)) return v.map((x) => (x && typeof x === 'object' && 'json' in x && Object.keys(x).length <= 2 ? { json: x.json ?? {} } : toItem(x)));
+  if (typeof v === 'object' && 'json' in v && Object.keys(v).length <= 2) return [{ json: v.json ?? {} }];
   return [toItem(v)];
 }
 function parseJsonParam(v, label) {
@@ -91,6 +92,19 @@ async function runCode(code, sandbox, timeoutSec) {
   } finally { clearTimeout(timer); }
 }
 
+// ---------- cú pháp tương thích n8n: $input.all(), $('Tên node').first().json ----------
+function inputArray(items, i = 0) {
+  return Object.assign(items, { all: () => items, first: () => items[0], last: () => items[items.length - 1], item: items[i] });
+}
+function nodeRef(nodeData, i = 0) {
+  return (name) => {
+    const d = nodeData[name];
+    if (!d) throw new Error(`Node "${name}" chưa chạy hoặc không tồn tại`);
+    const its = d.items.map((json) => ({ json }));
+    return { all: () => its, first: () => its[0], last: () => its[its.length - 1], item: its[i] ?? its[0], json: d.json, isExecuted: true };
+  };
+}
+
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'];
 const sel = (arr) => arr.map((x) => (Array.isArray(x) ? { value: x[0], label: x[1] } : { value: x, label: x }));
 
@@ -135,6 +149,21 @@ const NODES = [
     },
   },
 
+  {
+    type: 'trigger.error', label: 'Khi workflow bị lỗi', group: 'Kích hoạt', icon: '⚠', color: '#e03131', trigger: true,
+    description: 'Chạy khi một workflow khác chạy lỗi (chọn workflow này trong ⋯ → Cài đặt workflow của workflow kia). Dùng để gửi thông báo.',
+    inputs: 0, outputs: 1, params: [],
+    async execute(ctx) {
+      if (ctx.triggerItems?.length) return [ctx.triggerItems];
+      return [[{ json: {
+        workflow: { id: 'demo', name: 'Workflow thử' },
+        execution: { id: 0, mode: 'webhook', url: '', lastNodeExecuted: 'Tạo đơn Odoo', startedAt: new Date().toISOString(),
+          error: { message: 'Tạo đơn Odoo: Odoo báo lỗi: ví dụ lỗi', node: { name: 'Tạo đơn Odoo' } } },
+        test: true,
+      } }]];
+    },
+  },
+
   // ===== Hành động =====
   {
     type: 'http.request', label: 'HTTP Request', group: 'Hành động', icon: '🌐', color: '#0f7ae5',
@@ -143,6 +172,7 @@ const NODES = [
     params: [
       { name: 'method', label: 'Phương thức', type: 'select', options: sel(HTTP_METHODS), default: 'GET' },
       { name: 'url', label: 'URL', type: 'string', default: 'https://jsonplaceholder.typicode.com/users', placeholder: 'https://...' },
+      { name: 'authentication', label: 'Xác thực (thông tin đăng nhập đã lưu)', type: 'credential', credType: ['httpBearer', 'httpBasic', 'httpHeader'], optional: true, default: '' },
       { name: 'query', label: 'Tham số truy vấn (query)', type: 'keyvalue', default: [] },
       { name: 'headers', label: 'Header', type: 'keyvalue', default: [] },
       { name: 'bodyType', label: 'Kiểu body', type: 'select', default: 'none', options: sel([['none', 'Không có'], ['json', 'JSON'], ['form', 'Form (x-www-form-urlencoded)'], ['text', 'Văn bản']]) },
@@ -162,6 +192,12 @@ const NODES = [
         for (const q of ctx.param('query', i) || []) if (q.name) url.searchParams.append(q.name, q.value ?? '');
         const headers = {};
         for (const h of ctx.param('headers', i) || []) if (h.name) headers[h.name] = String(h.value ?? '');
+        if (ctx.rawParam('authentication')) {
+          const cr = ctx.credential('authentication');
+          if (cr.type === 'httpBearer') headers.authorization = `Bearer ${cr.token}`;
+          else if (cr.type === 'httpBasic') headers.authorization = `Basic ${Buffer.from(`${cr.user}:${cr.password}`).toString('base64')}`;
+          else if (cr.type === 'httpHeader' && cr.name) headers[cr.name] = cr.value;
+        }
         const bodyType = ctx.param('bodyType', i);
         let body;
         if (bodyType !== 'none' && !['GET', 'HEAD'].includes(method)) {
@@ -190,7 +226,7 @@ const NODES = [
   },
   {
     type: 'code', label: 'Code (JavaScript)', group: 'Hành động', icon: '{}', color: '#ff9922',
-    description: 'Viết JavaScript tùy ý. Biến có sẵn: items, $input, $json, $node, console. Trả về mảng đối tượng.',
+    description: 'Viết JavaScript tùy ý. Biến có sẵn: items, $input (có .all() .first() .item như n8n), $json, $(\'Tên node\'), $node, console. Trả về mảng đối tượng.',
     inputs: 1, outputs: 1,
     params: [
       { name: 'mode', label: 'Chế độ chạy', type: 'select', default: 'all', options: sel([['all', 'Một lần cho tất cả item'], ['each', 'Một lần cho mỗi item']]) },
@@ -203,20 +239,20 @@ const NODES = [
       const timeout = Number(ctx.rawParam('timeout')) || 30;
       const base = () => ({
         console: { log: (...a) => ctx.log(...a), warn: (...a) => ctx.log(...a), error: (...a) => ctx.log(...a) },
-        $node: ctx.nodeData, $now: new Date(), $workflow: ctx.workflowInfo, $execution: ctx.executionInfo,
+        $node: ctx.nodeData, $: nodeRef(ctx.nodeData), $now: new Date(), $workflow: ctx.workflowInfo, $execution: ctx.executionInfo,
         fetch, URL, URLSearchParams, setTimeout, clearTimeout, structuredClone, TextEncoder, TextDecoder,
       });
       if (ctx.rawParam('mode') === 'each') {
         const out = [];
         for (let i = 0; i < ctx.items.length; i++) {
           const items = clone(ctx.items);
-          const r = await runCode(code, { ...base(), items, $input: items, $json: items[i].json, $item: items[i], $index: i }, timeout);
+          const r = await runCode(code, { ...base(), $: nodeRef(ctx.nodeData, i), items, $input: inputArray(items, i), $json: items[i].json, $item: items[i], $index: i }, timeout);
           out.push(...toItems(r === undefined ? items[i] : r));
         }
         return [out];
       }
       const items = clone(ctx.items);
-      const r = await runCode(code, { ...base(), items, $input: items, $json: items[0]?.json ?? {} }, timeout);
+      const r = await runCode(code, { ...base(), items, $input: inputArray(items), $json: items[0]?.json ?? {} }, timeout);
       return [toItems(r === undefined ? items : r)];
     },
   },
@@ -406,6 +442,8 @@ const NODES = [
   },
 ];
 
+NODES.push(...require('./nodes-odoo')({ castValue, parseJsonParam, getPath }));
+
 const BY_TYPE = new Map(NODES.map((n) => [n.type, n]));
 
 // Thông tin gửi cho giao diện (không gồm hàm execute)
@@ -413,4 +451,4 @@ function publicNodeTypes() {
   return NODES.map(({ execute, ...rest }) => rest);
 }
 
-module.exports = { NODES, BY_TYPE, publicNodeTypes, getPath, setPath, compare };
+module.exports = { NODES, BY_TYPE, publicNodeTypes, getPath, setPath, compare, inputArray, nodeRef, castValue, parseJsonParam };

@@ -34,7 +34,9 @@ class Store {
 
   // ----- workflow -----
   listWorkflows() {
-    return this.workflows.map(({ id, name, active, updatedAt, createdAt, nodes }) => ({ id, name, active, updatedAt, createdAt, nodeCount: nodes.length }));
+    return this.workflows.map(({ id, name, active, updatedAt, createdAt, nodes }) => ({
+      id, name, active, updatedAt, createdAt, nodeCount: nodes.length, hasErrorTrigger: nodes.some((n) => n.type === 'trigger.error'),
+    }));
   }
   getWorkflow(id) { return this.workflows.find((w) => w.id === id) || null; }
   saveWorkflow(data) {

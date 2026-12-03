@@ -10,7 +10,7 @@
     "test:app": "APP_BIN=build/dist/KhoETC-Linux-x64/KhoETC node test/test.js",
     "build:update": "node tools/build-app.js update",
     "workflow": "node workflow/server.js",
-    "test:workflow": "node workflow/test/test.js"
+    "test:workflow": "node workflow/test/test.js && node workflow/test/test-odoo.js"
   },
   "engines": {
     "node": ">=22.13"

@@ -42,12 +42,18 @@ async function init() {
   types.forEach((t) => S.types.set(t.type, t));
   S.groups = [...new Set(types.map((t) => t.group))];
   S.info = await api('/api/info');
+  S.credTypes = await api('/api/credential-types');
+  await refreshCreds();
   await refreshList();
   const last = localStorage.getItem('wf.last');
   const target = S.list.find((w) => w.id === last) || S.list[0];
   if (target) await openWorkflow(target.id); else newWorkflow();
   bindEvents();
+  // liên kết trong tin báo lỗi: #execution=<số>
+  const m = location.hash.match(/^#execution=(\d+)$/);
+  if (m) { history.replaceState(null, '', location.pathname); openExecution(m[1]).catch((e) => toast(e.message, 'err')); }
 }
+async function refreshCreds() { S.creds = await api('/api/credentials'); }
 
 async function refreshList() {
   S.list = await api('/api/workflows');
@@ -205,7 +211,7 @@ function renderNodes() {
         <button data-act="del" title="Xóa (Delete)">🗑</button>
       </div>
       <div class="node-icon">${esc(t.icon)}</div>
-      <div class="node-body"><div class="node-name">${esc(n.name)}</div><div class="node-type">${esc(t.label)}${n.disabled ? ' · đã tắt' : ''}</div></div>
+      <div class="node-body"><div class="node-name">${esc(n.name)}</div><div class="node-type">${esc(t.label)}${n.disabled ? ' · đã tắt' : ''}${n.retryOnFail ? ' · ↻' : ''}</div></div>
       ${badge}${ports}`;
     box.append(el);
   }
@@ -503,7 +509,7 @@ function renderParams() {
   for (const p of t.params) {
     if (!isShown(n, p)) continue;
     const v = paramValue(n, p);
-    const ex = p.noExpression || ['select', 'boolean'].includes(p.type) ? '' : 'expr-ok';
+    const ex = p.noExpression || ['select', 'boolean', 'credential'].includes(p.type) ? '' : 'expr-ok';
     const exprCls = (s) => (typeof s === 'string' && s.includes('{{') ? 'has-expr' : '');
     let input = '';
     switch (p.type) {
@@ -540,11 +546,28 @@ function renderParams() {
           <button class="x" data-del="${i}" title="Xóa">×</button></div>`).join('')}
           <button class="add-row" data-add="${p.name}">+ Thêm điều kiện</button></div>`;
         break;
+      case 'credential': {
+        const list = (S.creds || []).filter((c) => p.credType.includes(c.type));
+        const missing = v && !list.some((c) => c.id === v);
+        input = `<div class="cred-pick"><select data-p="${p.name}">
+          <option value="">${p.optional ? '— Không dùng —' : '— Chọn tài khoản —'}</option>
+          ${list.map((c) => `<option value="${c.id}" ${c.id === v ? 'selected' : ''}>${esc(c.name)} · ${esc(c.typeLabel)}</option>`).join('')}
+          ${missing ? `<option value="${esc(v)}" selected>(đã bị xóa, hãy chọn lại)</option>` : ''}</select>
+          <button class="btn sm" data-newcred="${esc(p.credType[0])}" data-for="${p.name}">+ Thêm mới</button></div>
+          ${!v && !p.optional ? '<small class="warn">⚠ Chưa chọn tài khoản: node sẽ báo lỗi khi chạy.</small>' : ''}`;
+        break;
+      }
       default:
         input = `<input type="${p.type === 'number' && p.noExpression ? 'number' : 'text'}" data-p="${p.name}" value="${esc(v)}" placeholder="${esc(p.placeholder || '')}" class="${exprCls(v)}">`;
     }
     html += `<div class="field ${ex}">${p.type === 'boolean' ? '' : `<label>${esc(p.label)}</label>`}${input}</div>`;
   }
+  html += `<div class="node-settings"><div class="col-title">CÀI ĐẶT NODE</div>
+    <label class="inline-chk"><input type="checkbox" data-s="retryOnFail" ${n.retryOnFail ? 'checked' : ''}> Thử lại khi lỗi (mạng chập chờn, Odoo bận...)</label>
+    ${n.retryOnFail ? `<div class="two">
+      <div class="field"><label>Số lần thử tối đa (2 - 10)</label><input type="number" min="2" max="10" data-s="maxTries" value="${esc(n.maxTries ?? 3)}"></div>
+      <div class="field"><label>Chờ giữa các lần (mili giây)</label><input type="number" min="0" step="500" data-s="waitBetweenTries" value="${esc(n.waitBetweenTries ?? 1000)}"></div>
+    </div>` : ''}</div>`;
   box.innerHTML = html;
 }
 
@@ -554,6 +577,13 @@ function onParamInput(e) {
   const t = S.types.get(n.type);
   n.params = n.params || {};
   const el = e.target;
+  if (el.dataset.s) {
+    const k = el.dataset.s;
+    n[k] = el.type === 'checkbox' ? el.checked : Number(el.value);
+    setDirty(true);
+    if (e.type === 'change' && el.type === 'checkbox') { renderParams(); render(); }
+    return;
+  }
   if (el.dataset.p) {
     const p = t.params.find((x) => x.name === el.dataset.p);
     let v = el.type === 'checkbox' ? el.checked : el.value;
@@ -583,6 +613,11 @@ function onParamClick(e) {
   const t = S.types.get(n.type);
   const copy = e.target.closest('[data-copy]');
   if (copy) { copyText(copy.dataset.copy); return; }
+  const nc = e.target.closest('[data-newcred]');
+  if (nc) {
+    openCredModal({ type: nc.dataset.newcred, onSaved: (c) => { n.params = n.params || {}; n.params[nc.dataset.for] = c.id; setDirty(true); renderParams(); } });
+    return;
+  }
   const add = e.target.closest('[data-add]');
   const del = e.target.closest('[data-del]');
   if (!add && !del) return;
@@ -655,6 +690,7 @@ async function loadExecutions() {
 }
 async function openExecution(id, wfId) {
   const exec = await api(`/api/executions/${id}`);
+  wfId = wfId || exec.workflowId;
   if (wfId && wfId !== S.wf?.id) {
     if (!confirmLeave()) return;
     await openWorkflow(wfId, true);
@@ -676,12 +712,14 @@ function closeMenus() { $('#moreMenu').hidden = true; }
 async function menuAction(act) {
   closeMenus();
   if (act === 'export') {
-    const data = { name: S.wf.name, nodes: S.wf.nodes, connections: S.wf.connections };
+    const data = { name: S.wf.name, nodes: S.wf.nodes, connections: S.wf.connections, settings: S.wf.settings || {} };
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
     a.download = `${S.wf.name.replace(/[\\/:*?"<>|]+/g, '_')}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } else if (act === 'settings') {
+    openWfSettings();
   } else if (act === 'duplicate') {
     if (!confirmLeave()) return;
     loadWorkflow({ ...clone(S.wf), id: null, active: false, name: `${S.wf.name} (bản sao)` });
@@ -701,17 +739,143 @@ function importFile(file) {
   r.onload = () => {
     try {
       const d = JSON.parse(r.result);
-      if (!Array.isArray(d.nodes)) throw new Error('File không có danh sách node');
+      const src = Array.isArray(d) ? d[0] : d;
+      if (!Array.isArray(src?.nodes)) throw new Error('File không có danh sách node');
+      if (src.nodes.some((n) => n && ('parameters' in n || /^n8n-nodes-|^@n8n\//.test(n.type || '')))) { importN8n(d, file.name); return; }
       const unknown = d.nodes.filter((n) => !S.types.has(n.type)).map((n) => n.type);
       if (unknown.length) throw new Error(`Không hỗ trợ loại node: ${[...new Set(unknown)].join(', ')}`);
       if (!confirmLeave()) return;
-      loadWorkflow({ id: null, active: false, name: d.name || file.name.replace(/\.json$/i, ''), nodes: d.nodes, connections: d.connections || [] });
+      loadWorkflow({ id: null, active: false, name: d.name || file.name.replace(/\.json$/i, ''), nodes: d.nodes, connections: d.connections || [], settings: d.settings || {} });
       setExec(null);
       setDirty(true);
       toast('Đã nhập. Bấm Lưu để lưu lại.', 'ok');
     } catch (e) { toast(`Không đọc được file: ${e.message}`, 'err'); }
   };
   r.readAsText(file);
+}
+
+async function importN8n(data, fileName) {
+  try {
+    const { workflow, warnings } = await api('/api/import/n8n', { method: 'POST', body: data });
+    if (!confirmLeave()) return;
+    loadWorkflow({ id: null, active: false, ...workflow, name: workflow.name || fileName.replace(/\.json$/i, '') });
+    setExec(null);
+    setDirty(true);
+    showDialog('Đã nhập workflow từ n8n', `<p>Đã chuyển <b>${workflow.nodes.length}</b> node. Kiểm tra lại rồi bấm <b>Lưu</b>.</p>
+      ${warnings.length ? `<p><b>Cần xem lại (${warnings.length}):</b></p><ul class="warn-list">${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : '<p>✅ Không có cảnh báo.</p>'}
+      <p class="muted">Thông tin đăng nhập (API key, mật khẩu) không chuyển từ n8n sang: hãy chọn lại tài khoản trong các node Odoo / HTTP Request.</p>`);
+  } catch (e) { toast(`Không chuyển được workflow n8n: ${e.message}`, 'err'); }
+}
+
+// ---------- hộp thoại chung ----------
+function showDialog(title, html) {
+  $('#dlgTitle').textContent = title;
+  $('#dlgBody').innerHTML = html;
+  $('#dlg').hidden = false;
+}
+const closeDialog = () => { $('#dlg').hidden = true; $('#dlgBody').innerHTML = ''; };
+
+// ---------- cài đặt workflow ----------
+function openWfSettings() {
+  const cur = S.wf.settings?.errorWorkflow || '';
+  const cands = S.list.filter((w) => w.hasErrorTrigger && w.id !== S.wf.id);
+  showDialog('Cài đặt workflow', `
+    <div class="field"><label>Workflow báo lỗi</label>
+      <select id="setErrWf"><option value="">— Không dùng —</option>
+        ${cands.map((w) => `<option value="${w.id}" ${w.id === cur ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
+      <small class="muted">Khi workflow này chạy tự động (Webhook / Lịch chạy) mà bị lỗi, workflow được chọn sẽ chạy để báo lỗi
+      (gửi Telegram, email...). Chỉ hiện các workflow có node <b>"Khi workflow bị lỗi"</b>.</small>
+      ${cands.length ? '' : '<p class="warn">Chưa có workflow nào có node "Khi workflow bị lỗi".</p>'}
+    </div>
+    <div class="dlg-actions"><button class="btn primary" id="setSave">Áp dụng</button></div>`);
+  $('#setSave').onclick = () => {
+    S.wf.settings = { ...(S.wf.settings || {}), errorWorkflow: $('#setErrWf').value || undefined };
+    setDirty(true);
+    closeDialog();
+    toast('Đã đổi cài đặt. Bấm Lưu để lưu lại.');
+  };
+}
+
+// ---------- thông tin đăng nhập ----------
+const credTypeOf = (type) => S.credTypes.find((t) => t.type === type);
+let credCtx = null;
+function openCredModal(opts = {}) {
+  credCtx = opts;
+  $('#credModal').hidden = false;
+  if (opts.type) openCredForm(null, opts.type); else renderCredList();
+}
+function renderCredList() {
+  $('#credForm').hidden = true;
+  $('#credList').hidden = false;
+  const rows = S.creds.map((c) => `<tr><td><b>${esc(c.name)}</b>${c.broken ? ' <span class="warn">(cần nhập lại)</span>' : ''}</td><td>${esc(c.typeLabel)}</td>
+    <td>${c.fields.url ? esc(c.fields.url) : ''}</td><td>${new Date(c.updatedAt).toLocaleString('vi-VN')}</td>
+    <td class="nowrap"><button class="btn sm" data-cedit="${c.id}">Sửa</button> <button class="btn sm danger-outline" data-cdel="${c.id}">Xóa</button></td></tr>`).join('');
+  $('#credList').innerHTML = `
+    <p class="muted">Tài khoản và API key được lưu <b>mã hóa</b> trên máy chủ, không xuất ra khi xuất workflow. Dùng trong node Odoo và HTTP Request.</p>
+    <table class="grid"><thead><tr><th>Tên</th><th>Loại</th><th>Địa chỉ</th><th>Cập nhật</th><th></th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="5" class="empty">Chưa có thông tin đăng nhập nào</td></tr>'}</tbody></table>
+    <div class="dlg-actions"><select id="credNewType">${S.credTypes.map((t) => `<option value="${t.type}">${esc(t.label)}</option>`).join('')}</select>
+    <button class="btn primary" id="credNew">+ Thêm</button></div>`;
+}
+function openCredForm(id, type) {
+  const c = id ? S.creds.find((x) => x.id === id) : null;
+  const t = credTypeOf(c?.type || type);
+  $('#credList').hidden = true;
+  $('#credForm').hidden = false;
+  $('#credForm').dataset.id = id || '';
+  $('#credForm').dataset.type = t.type;
+  $('#credForm').innerHTML = `
+    <div class="field"><label>Tên gợi nhớ</label><input type="text" id="credName" value="${esc(c?.name || t.label)}"></div>
+    ${t.help ? `<div class="info-box">${esc(t.help)}</div>` : ''}
+    ${t.fields.map((f) => `<div class="field"><label>${esc(f.label || f.name)}</label>
+      <input type="${f.secret ? 'password' : 'text'}" data-cf="${f.name}" autocomplete="off"
+        value="${f.secret ? '' : esc(c?.fields?.[f.name] ?? '')}"
+        placeholder="${f.secret && c?.fields?.[f.name]?.set ? '•••••• (đã lưu, để trống nếu không đổi)' : esc(f.placeholder || '')}"></div>`).join('')}
+    <div id="credMsg"></div>
+    <div class="dlg-actions">
+      <button class="btn" id="credBack">← Danh sách</button>
+      <div class="spacer"></div>
+      ${t.type === 'odoo' ? '<button class="btn" id="credTest">Kiểm tra kết nối</button>' : ''}
+      <button class="btn primary" id="credSave">Lưu</button>
+    </div>`;
+}
+function credFormData() {
+  const fields = {};
+  $$('#credForm [data-cf]').forEach((el) => { fields[el.dataset.cf] = el.value; });
+  return { name: $('#credName').value.trim(), type: $('#credForm').dataset.type, fields };
+}
+async function onCredClick(e) {
+  const b = e.target.closest('button');
+  if (!b) return;
+  try {
+    if (b.id === 'credNew') openCredForm(null, $('#credNewType').value);
+    else if (b.dataset.cedit) openCredForm(b.dataset.cedit);
+    else if (b.dataset.cdel) {
+      const c = S.creds.find((x) => x.id === b.dataset.cdel);
+      if (!confirm(`Xóa thông tin đăng nhập "${c.name}"?`)) return;
+      try { await api(`/api/credentials/${c.id}`, { method: 'DELETE' }); } catch (err) {
+        if (!/Đang được dùng/.test(err.message) || !confirm(`${err.message}.\nVẫn xóa? Các node đó sẽ báo lỗi cho tới khi chọn lại.`)) throw err;
+        await api(`/api/credentials/${c.id}?force=1`, { method: 'DELETE' });
+      }
+      await refreshCreds(); renderCredList();
+      if (S.ndvNode) renderParams();
+    } else if (b.id === 'credBack') renderCredList();
+    else if (b.id === 'credTest') {
+      $('#credMsg').innerHTML = '<div class="info-box">⏳ Đang kết nối...</div>';
+      const id = $('#credForm').dataset.id || 'new';
+      const r = await api(`/api/credentials/${id}/test`, { method: 'POST', body: credFormData() });
+      $('#credMsg').innerHTML = `<div class="${r.ok ? 'ok-box' : 'err-box'}">${r.ok ? '✅' : '❌'} ${esc(r.message)}</div>`;
+    } else if (b.id === 'credSave') {
+      const id = $('#credForm').dataset.id;
+      const d = credFormData();
+      const saved = id ? await api(`/api/credentials/${id}`, { method: 'PUT', body: d }) : await api('/api/credentials', { method: 'POST', body: d });
+      await refreshCreds();
+      toast('Đã lưu thông tin đăng nhập', 'ok');
+      if (credCtx?.onSaved) { const cb = credCtx.onSaved; credCtx = null; $('#credModal').hidden = true; cb(saved); return; }
+      renderCredList();
+      if (S.ndvNode) renderParams();
+    }
+  } catch (err) { toast(err.message, 'err'); }
 }
 
 // ---------- gắn sự kiện ----------
@@ -753,13 +917,16 @@ function bindEvents() {
   $('#palList').addEventListener('click', (e) => { const it = e.target.closest('.pal-item'); if (it) addNode(it.dataset.type); });
   $$('[data-close]').forEach((b) => b.addEventListener('click', () => {
     const id = b.dataset.close;
-    if (id === 'ndv') closeNdv(); else if (id === 'palette') closePalette(); else $(`#${id}`).hidden = true;
+    if (id === 'ndv') closeNdv(); else if (id === 'palette') closePalette(); else if (id === 'dlg') closeDialog(); else $(`#${id}`).hidden = true;
   }));
 
   $('#btnRun').onclick = () => runWorkflow();
   $('#btnSave').onclick = trySave;
   $('#btnNew').onclick = () => { if (confirmLeave()) newWorkflow(); };
   $('#btnImport').onclick = () => $('#fileImport').click();
+  $('#btnCreds').onclick = () => openCredModal();
+  $('#credModal').addEventListener('click', onCredClick);
+  $('#dlg').addEventListener('mousedown', (e) => { if (e.target.id === 'dlg') closeDialog(); });
   $('#fileImport').onchange = (e) => { if (e.target.files[0]) importFile(e.target.files[0]); e.target.value = ''; };
   $('#wfName').addEventListener('input', (e) => { S.wf.name = e.target.value; setDirty(true); });
   $('#wfActive').addEventListener('change', async (e) => {
@@ -838,8 +1005,13 @@ function bindEvents() {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); trySave(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runWorkflow(); return; }
-    if (e.key === 'Escape') { if (!$('#ndv').hidden) closeNdv(); else closePalette(); return; }
-    if (typing || !$('#ndv').hidden || $('#editorView').hidden) return;
+    if (e.key === 'Escape') {
+      if (!$('#dlg').hidden) closeDialog();
+      else if (!$('#credModal').hidden) $('#credModal').hidden = true;
+      else if (!$('#ndv').hidden) closeNdv(); else closePalette();
+      return;
+    }
+    if (typing || !$('#ndv').hidden || !$('#dlg').hidden || !$('#credModal').hidden || $('#editorView').hidden) return;
     if (e.key === 'Delete' || e.key === 'Backspace') {
       if (S.sel.node) deleteNode(S.sel.node);
       else if (S.sel.wire !== null) { S.wf.connections.splice(S.sel.wire, 1); S.sel.wire = null; setDirty(true); render(); }

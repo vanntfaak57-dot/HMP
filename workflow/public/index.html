@@ -12,8 +12,9 @@
   <aside id="sidebar">
     <div class="brand"><span class="logo">⚙</span> Workflow</div>
     <button id="btnNew" class="btn primary block">+ Workflow mới</button>
-    <button id="btnImport" class="btn block">⇪ Nhập từ file JSON</button>
+    <button id="btnImport" class="btn block" title="Nhận cả file xuất từ n8n">⇪ Nhập file JSON / n8n</button>
     <input type="file" id="fileImport" accept=".json,application/json" hidden>
+    <button id="btnCreds" class="btn block">🔑 Thông tin đăng nhập</button>
     <div class="side-title">Workflow của bạn</div>
     <ul id="wfList"></ul>
     <div class="side-foot">Chạy cục bộ · không cần cài thêm thư viện</div>
@@ -35,6 +36,7 @@
       <div class="menu-wrap">
         <button id="btnMore" class="btn icon" title="Thêm">⋯</button>
         <div id="moreMenu" class="menu" hidden>
+          <button data-act="settings">⚙ Cài đặt workflow (báo lỗi)</button>
           <button data-act="export">⇩ Xuất ra file JSON</button>
           <button data-act="duplicate">⧉ Nhân bản workflow</button>
           <button data-act="delete" class="danger">🗑 Xóa workflow</button>
@@ -123,6 +125,22 @@
       </div>
       <div class="ndv-col data"><div class="col-title">ĐẦU RA</div><div id="ndvOutput"></div></div>
     </div>
+  </div>
+</div>
+
+<!-- Thông tin đăng nhập -->
+<div id="credModal" class="overlay" hidden>
+  <div class="dlg-box">
+    <div class="dlg-head"><b>🔑 Thông tin đăng nhập</b><button class="x big" data-close="credModal">×</button></div>
+    <div class="dlg-body"><div id="credList"></div><div id="credForm" hidden></div></div>
+  </div>
+</div>
+
+<!-- Hộp thoại chung -->
+<div id="dlg" class="overlay" hidden>
+  <div class="dlg-box">
+    <div class="dlg-head"><b id="dlgTitle"></b><button class="x big" data-close="dlg">×</button></div>
+    <div class="dlg-body" id="dlgBody"></div>
   </div>
 </div>
 
